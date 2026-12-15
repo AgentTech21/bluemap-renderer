@@ -1,0 +1,14 @@
+# systemd user service for the read-only rsync service (home/rsyncd.conf).
+# Install: see "Set up the homeserver" in the README.
+[Unit]
+Description=Read-only rsync service for the BlueMap render job
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/rsync --daemon --no-detach --config=%h/worldtastic/bluemap-renderer/home/rsyncd.conf
+# Tailscale may not be up yet at boot, so keep trying.
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

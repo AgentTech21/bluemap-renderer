@@ -1,0 +1,175 @@
+# Renders the day's changes to the Worldtastic BlueMap on GitHub's machines, so the
+# homeserver doesn't have to. The homeserver only hands over a copy of the world
+# (made from the 05:00 backup) and stores the tiles in its MariaDB.
+#
+# Only what changed since the last render is drawn: BlueMap keeps its own record of
+# what it rendered in the database. Full re-renders (after changing map settings)
+# stay on the homeserver, with the BlueMap mod. See the README.
+
+name: Render BlueMap
+
+on:
+  schedule:
+    # 05:45 in Perth (AWST is UTC+8, no daylight saving). That is after the 05:00
+    # backup and the 05:15 world copy. GitHub may start scheduled runs a little late.
+    - cron: '45 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: render
+  cancel-in-progress: false
+
+env:
+  WORK: /mnt/bluemap
+  MC_VERSION: '26.3'
+  BLUEMAP_VERSION: '5.30'
+  BLUEMAP_SHA256: 62d1ae6940995355b4fe85444806861f7905194bfe03d3fe947488c7634d241c
+  MARIADB_DRIVER_VERSION: '3.5.11'
+  MARIADB_DRIVER_SHA256: 42604178b9e57ec08ee0035079961516f086e455d0141f0b22c6eff29fb2fff4
+  # A world copy older than this means the homeserver's refresh didn't run.
+  MAX_COPY_AGE_HOURS: '30'
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Join the tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:bluemap-ci
+          hostname: bluemap-ci
+          log-mode: quiet
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      # /mnt has far more free space than the runner's main disk.
+      - name: Prepare the work folder
+        run: |
+          sudo mkdir -p "$WORK"
+          sudo chown "$(id -u):$(id -g)" "$WORK"
+
+      - name: Restore the last world copy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bluemap/copy
+          key: world-${{ github.run_id }}
+          restore-keys: world-
+
+      - name: Cache the BlueMap and Minecraft downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /mnt/bluemap/tools
+            /mnt/bluemap/bluemap/minecraft-client-*.jar
+          key: tools-bluemap-${{ env.BLUEMAP_VERSION }}-mc-${{ env.MC_VERSION }}-mariadb-${{ env.MARIADB_DRIVER_VERSION }}
+
+      - name: Download BlueMap and the MariaDB driver
+        run: |
+          mkdir -p "$WORK/tools" "$WORK/bluemap"
+          fetch() { # url, file, sha256
+            if ! echo "$3  $2" | sha256sum --check --status 2>/dev/null; then
+              curl -fsSL --retry 3 -o "$2" "$1"
+              echo "$3  $2" | sha256sum --check --strict
+            fi
+          }
+          cd "$WORK/tools"
+          fetch "https://github.com/BlueMap-Minecraft/BlueMap/releases/download/v$BLUEMAP_VERSION/bluemap-$BLUEMAP_VERSION-cli.jar" \
+            bluemap-cli.jar "$BLUEMAP_SHA256"
+          fetch "https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/$MARIADB_DRIVER_VERSION/mariadb-java-client-$MARIADB_DRIVER_VERSION.jar" \
+            mariadb-java-client.jar "$MARIADB_DRIVER_SHA256"
+          cp mariadb-java-client.jar "$WORK/bluemap/mariadb-java-client.jar"
+
+      # Only files that changed since the last copy are sent (usually the day's region files).
+      - name: Pull the world copy from the homeserver
+        id: pull
+        env:
+          HOME_HOST: ${{ secrets.HOME_HOST }}
+          RSYNC_PASSWORD: ${{ secrets.RSYNC_PASSWORD }}
+        run: |
+          mkdir -p "$WORK/copy"
+          rsync --recursive --times --delete --partial --timeout=600 --stats \
+            "rsync://bluemap-ci@$HOME_HOST:8730/bluemap-world/" "$WORK/copy/"
+
+      - name: Check the world copy is complete and recent
+        run: |
+          python3 - "$WORK/copy/copy-info.json" <<'EOF'
+          import json, os, sys
+          from datetime import datetime, timezone
+          info = json.load(open(sys.argv[1]))
+          if not info.get('complete'):
+              sys.exit('The homeserver was still refreshing the world copy. Run this again in a few minutes.')
+          made = datetime.fromisoformat(info['snapshotTime'])
+          age = (datetime.now(timezone.utc) - made).total_seconds() / 3600
+          print(f"World copy from backup {info['snapshot']}, taken {info['snapshotTime']} ({age:.1f} hours ago).")
+          if age > float(os.environ['MAX_COPY_AGE_HOURS']):
+              sys.exit('The world copy is out of date: check refresh-world.sh on the homeserver.')
+          EOF
+
+      - name: Write the BlueMap config
+        env:
+          HOME_HOST: ${{ secrets.HOME_HOST }}
+          DB_PASSWORD: ${{ secrets.BLUEMAP_DB_PASSWORD }}
+        run: |
+          rm -rf "$WORK/config"
+          mkdir -p "$WORK/config/maps" "$WORK/config/storages" "$WORK/config/packs"
+          cp config/*.conf "$WORK/config/"
+          # The map settings come from the server itself, so they always match the mod's.
+          cp "$WORK/copy/maps/"*.conf "$WORK/config/maps/"
+          if [ -d "$WORK/copy/packs" ]; then cp -r "$WORK/copy/packs/." "$WORK/config/packs/"; fi
+          ln -sfn copy/world "$WORK/world"
+          python3 - "$WORK/config/storages/sql.conf" <<'EOF'
+          import json, os, sys
+          # json.dumps gives correctly escaped HOCON strings.
+          url = f"jdbc:mariadb://{os.environ['HOME_HOST']}:3306/bluemap"
+          conf = f"""storage-type: sql
+          connection-url: {json.dumps(url)}
+          connection-properties: {{
+            user: "bluemap"
+            password: {json.dumps(os.environ['DB_PASSWORD'])}
+          }}
+          max-connections: 8
+          driver-jar: "bluemap/mariadb-java-client.jar"
+          driver-class: "org.mariadb.jdbc.Driver"
+          compression: gzip
+          """
+          fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(fd, 'w') as f:
+              f.write(conf)
+          EOF
+
+      # Stops itself well before GitHub's 6-hour limit; BlueMap saves its progress as it goes,
+      # so anything left over is picked up by the next day's run.
+      - name: Render the changes
+        working-directory: /mnt/bluemap
+        run: |
+          set +e
+          timeout --signal=TERM --kill-after=5m 300m \
+            java -Xms2g -Xmx10g -jar tools/bluemap-cli.jar -c config -v "$MC_VERSION" -r
+          status=$?
+          if [ "$status" = 124 ]; then
+            echo "::warning::Stopped after 5 hours; the rest will be rendered in the next run."
+            exit 0
+          fi
+          exit "$status"
+
+      - name: Save the world copy for the next run
+        if: always() && steps.pull.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /mnt/bluemap/copy
+          key: world-${{ github.run_id }}

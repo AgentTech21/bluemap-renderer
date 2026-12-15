@@ -1,0 +1,3 @@
+# Never commit secrets or world data.
+*.secrets
+/world/
