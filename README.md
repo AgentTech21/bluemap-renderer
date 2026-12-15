@@ -42,6 +42,7 @@ This repository moves that drawing off the laptop:
    changed, and keeps only what BlueMap needs: region files, `level.dat` and
    `world_gen_settings.dat` with the seed zeroed, and the server's BlueMap map settings.
    There's no player data, server settings or passwords in it.
+   Worldtastic's admin page can also do this at any time, from the newest backup.
 3. **05:45, GitHub:** the workflow in `.github/workflows/render.yml`:
    - joins the tailnet as a temporary, tagged machine;
    - restores yesterday's world copy from the Actions cache, then pulls only the changed

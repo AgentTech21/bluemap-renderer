@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Refreshes the copy of the world that the GitHub render job pulls over Tailscale.
 #
-# The copy comes from the newest daily backup (restic, tag "auto"), not from the
-# running server, so the render job always reads a world that isn't being written to.
+# The copy comes from the newest backup (restic, daily "auto" or "on-demand"), not from
+# the running server, so the render job always reads a world that isn't being written to.
 # It holds only what BlueMap needs:
 #   world/dimensions/minecraft/*/region   block data (rewritten only where it changed)
 #   world/level.dat, world/data/minecraft/world_gen_settings.dat   with the seed zeroed
@@ -11,6 +11,7 @@
 # No player data, server settings or database passwords are in it.
 #
 # Run from the crontab of the user who owns the backups after the 05:00 backup:
+# Worldtastic's admin page can also run it at any time, through its backup agent.
 #   15 5 * * * $HOME/worldtastic/bluemap-renderer/home/refresh-world.sh >> $HOME/worldtastic/bluemap-world.log 2>&1
 set -Eeuo pipefail
 
@@ -29,12 +30,12 @@ mkdir -p "$COPY_DIR/world" "$COPY_DIR/maps" "$COPY_DIR/packs"
 exec 9>"$COPY_DIR/.lock"
 if ! flock -n 9; then
   log "another refresh is already running; skipping"
-  exit 0
+  exit 75
 fi
 
-# The newest daily backup.
+# The newest backup. "before-restore" ones are left out: they hold a world that was replaced.
 read -r snapshot snapshot_time < <(
-  quiet "$RESTIC" snapshots --tag auto --json --no-lock |
+  quiet "$RESTIC" snapshots --tag auto --tag on-demand --json --no-lock |
     python3 -c 'import json,sys; s=max(json.load(sys.stdin), key=lambda s: s["time"]); print(s["short_id"], s["time"])'
 )
 log "refreshing from backup $snapshot ($snapshot_time)"
