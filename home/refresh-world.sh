@@ -40,7 +40,7 @@ read -r snapshot snapshot_time < <(
 log "refreshing from backup $snapshot ($snapshot_time)"
 
 # Mark the copy incomplete while it changes, so a render started now refuses it.
-printf '{"complete": false, "snapshot": "%s"}\n' "$snapshot" >"$COPY_DIR/copy-info.json"
+printf '{"complete": false, "snapshot": "%s", "startedAt": "%s"}\n' "$snapshot" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$COPY_DIR/copy-info.json"
 
 # Only files that differ from the backup are rewritten; region files gone from the
 # world are removed from the copy.
