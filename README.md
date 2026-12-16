@@ -17,13 +17,13 @@ one CPU core at full speed and pushed it to around 97 °C.
 This repository moves that drawing off the laptop:
 
 - The home server makes a copy of the world from its daily backup.
-- A scheduled GitHub Actions workflow redraws only what changed since the day before,
+- A daily GitHub Actions workflow redraws only what changed since the day before,
   using the official BlueMap command-line renderer.
 - The finished map tiles go back to the home server, which keeps serving the map.
 
 **How the workflow uses GitHub Actions:**
 
-- It runs once a day on a schedule, plus manual runs for testing. It doesn't run
+- The home server starts it once a day, plus the occasional manual run. It doesn't run
   continuously, doesn't chain runs together, and does nothing other than render this
   project's map.
 - It's incremental, so a typical run should take minutes, not hours. It also stops
@@ -43,7 +43,11 @@ This repository moves that drawing off the laptop:
    `world_gen_settings.dat` with the seed zeroed, and the server's BlueMap map settings.
    There's no player data, server settings or passwords in it.
    Worldtastic's admin page can also do this at any time, from the newest backup.
-3. **05:45, GitHub:** the workflow in `.github/workflows/render.yml`:
+3. **As soon as the copy is ready:** the Worldtastic website on the homeserver starts the
+   workflow through GitHub's API. If the BlueMap mod is rendering, or something isn't
+   answering, it tries again every minute until 11:00. (GitHub's own schedule isn't used:
+   it can be hours late or skip a day.)
+4. **GitHub:** the workflow in `.github/workflows/render.yml`:
    - joins the tailnet as a temporary, tagged machine;
    - restores yesterday's world copy from the Actions cache, then pulls only the changed
      files from the homeserver's read-only rsync service;
@@ -162,6 +166,8 @@ progress):
 1. Run `bluemap stop` in the PufferPanel console. The mod stops rendering and remembers
    that across restarts. It keeps serving the map and live markers.
 2. On GitHub, open Actions → Render BlueMap → **Run workflow** to try the first run.
+3. On Worldtastic's admin page **BlueMap renderer**, check that **Daily render** is on. It
+   needs `GITHUB_RENDER_TOKEN` in the website's `.env` (Actions: read and write).
 
 ## Full re-renders
 

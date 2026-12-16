@@ -8,11 +8,10 @@
 
 name: Render BlueMap
 
+# No "schedule" here: GitHub can start scheduled runs hours late or not at all. The
+# Worldtastic website on the homeserver starts this once a day instead, as soon as the
+# 05:15 world copy is ready and the BlueMap mod isn't rendering.
 on:
-  schedule:
-    # 05:45 in Perth (AWST is UTC+8, no daylight saving). That is after the 05:00
-    # backup and the 05:15 world copy. GitHub may start scheduled runs a little late.
-    - cron: '45 21 * * *'
   workflow_dispatch:
 
 permissions:
