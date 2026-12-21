@@ -16,7 +16,9 @@
 set -Eeuo pipefail
 
 BACKUP_ROOT=${BACKUP_ROOT:-$HOME/worldtastic/backups}
-SERVER_DIR=${SERVER_DIR:-/var/lib/pufferpanel/servers/f63e74f7}
+# The live server's folder, for its BlueMap map settings. Inside a backup the server folder is wherever it
+# was when the backup was taken, so that path is read from the snapshot itself.
+SERVER_DIR=${SERVER_DIR:-$HOME/worldtastic/server-files/worldtastic}
 COPY_DIR=${COPY_DIR:-$HOME/worldtastic/bluemap-world}
 RESTIC=${RESTIC:-$BACKUP_ROOT/bin/restic}
 export RESTIC_REPOSITORY=${RESTIC_REPOSITORY:-$BACKUP_ROOT/auto_backups}
@@ -34,9 +36,16 @@ if ! flock -n 9; then
 fi
 
 # The newest backup. "before-restore" ones are left out: they hold a world that was replaced.
-read -r snapshot snapshot_time < <(
+# Its server folder is the path that isn't Worldtastic's own data (the database copy, .env, timeline images),
+# which are elsewhere under ~/worldtastic.
+read -r snapshot snapshot_time snapshot_server < <(
   quiet "$RESTIC" snapshots --tag auto --tag on-demand --json --no-lock |
-    python3 -c 'import json,sys; s=max(json.load(sys.stdin), key=lambda s: s["time"]); print(s["short_id"], s["time"])'
+    python3 -c '
+import json, os, sys
+s = max(json.load(sys.stdin), key=lambda s: s["time"])
+home = os.path.expanduser("~/worldtastic/")
+server = next(p for p in s["paths"] if not p.startswith(home) or p.startswith(home + "server-files/"))
+print(s["short_id"], s["time"], server)'
 )
 log "refreshing from backup $snapshot ($snapshot_time)"
 
@@ -45,7 +54,7 @@ printf '{"complete": false, "snapshot": "%s", "startedAt": "%s"}\n' "$snapshot" 
 
 # Only files that differ from the backup are rewritten; region files gone from the
 # world are removed from the copy.
-quiet "$RESTIC" restore "$snapshot:$SERVER_DIR/world" --target "$COPY_DIR/world" \
+quiet "$RESTIC" restore "$snapshot:$snapshot_server/world" --target "$COPY_DIR/world" \
   --include '/dimensions/minecraft/*/region' \
   --include /level.dat \
   --include /data/minecraft/world_gen_settings.dat \
