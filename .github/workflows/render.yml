@@ -23,9 +23,7 @@ concurrency:
 
 env:
   WORK: /mnt/bluemap
-  MC_VERSION: '26.3'
-  BLUEMAP_VERSION: '5.30'
-  BLUEMAP_SHA256: 62d1ae6940995355b4fe85444806861f7905194bfe03d3fe947488c7634d241c
+  # MC_VERSION and BLUEMAP_VERSION are set below, from the world copy, so they follow the server.
   MARIADB_DRIVER_VERSION: '3.5.11'
   MARIADB_DRIVER_SHA256: 42604178b9e57ec08ee0035079961516f086e455d0141f0b22c6eff29fb2fff4
   # A world copy older than this means the homeserver's refresh didn't run.
@@ -69,30 +67,6 @@ jobs:
           key: world-${{ github.run_id }}
           restore-keys: world-
 
-      - name: Cache the BlueMap and Minecraft downloads
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            /mnt/bluemap/tools
-            /mnt/bluemap/bluemap/minecraft-client-*.jar
-          key: tools-bluemap-${{ env.BLUEMAP_VERSION }}-mc-${{ env.MC_VERSION }}-mariadb-${{ env.MARIADB_DRIVER_VERSION }}
-
-      - name: Download BlueMap and the MariaDB driver
-        run: |
-          mkdir -p "$WORK/tools" "$WORK/bluemap"
-          fetch() { # url, file, sha256
-            if ! echo "$3  $2" | sha256sum --check --status 2>/dev/null; then
-              curl -fsSL --retry 3 -o "$2" "$1"
-              echo "$3  $2" | sha256sum --check --strict
-            fi
-          }
-          cd "$WORK/tools"
-          fetch "https://github.com/BlueMap-Minecraft/BlueMap/releases/download/v$BLUEMAP_VERSION/bluemap-$BLUEMAP_VERSION-cli.jar" \
-            bluemap-cli.jar "$BLUEMAP_SHA256"
-          fetch "https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/$MARIADB_DRIVER_VERSION/mariadb-java-client-$MARIADB_DRIVER_VERSION.jar" \
-            mariadb-java-client.jar "$MARIADB_DRIVER_SHA256"
-          cp mariadb-java-client.jar "$WORK/bluemap/mariadb-java-client.jar"
-
       # Only files that changed since the last copy are sent (usually the day's region files).
       - name: Pull the world copy from the homeserver
         id: pull
@@ -118,6 +92,55 @@ jobs:
           if age > float(os.environ['MAX_COPY_AGE_HOURS']):
               sys.exit('The world copy is out of date: check refresh-world.sh on the homeserver.')
           EOF
+
+      # The homeserver records the Minecraft version that saved the world and the version of its
+      # BlueMap mod. They end up in commands and a download address, so only plain versions are let in.
+      - name: Use the server's Minecraft and BlueMap versions
+        run: |
+          python3 - "$WORK/copy/copy-info.json" >>"$GITHUB_ENV" <<'EOF'
+          import json, re, sys
+          versions = json.load(open(sys.argv[1])).get('versions') or {}
+          for name, key in ('MC_VERSION', 'minecraft'), ('BLUEMAP_VERSION', 'bluemap'):
+              value = versions.get(key)
+              if not isinstance(value, str) or not re.fullmatch(r'[0-9][0-9A-Za-z.-]{0,39}', value):
+                  sys.exit(f"The world copy doesn't say which {key} version to use (got {value!r}): "
+                           'check bluemap-world.log on the homeserver.')
+              print(f'{name}={value}')
+              print(f'{key}: {value}', file=sys.stderr)
+          EOF
+
+      - name: Cache the BlueMap and Minecraft downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /mnt/bluemap/tools
+            /mnt/bluemap/bluemap/minecraft-client-*.jar
+          key: tools-bluemap-${{ env.BLUEMAP_VERSION }}-mc-${{ env.MC_VERSION }}-mariadb-${{ env.MARIADB_DRIVER_VERSION }}
+
+      # BlueMap is checked against the checksum GitHub recorded when the release was uploaded.
+      - name: Download BlueMap and the MariaDB driver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          jar="bluemap-$BLUEMAP_VERSION-cli.jar"
+          bluemap_sha256=$(gh api "repos/BlueMap-Minecraft/BlueMap/releases/tags/v$BLUEMAP_VERSION" |
+            jq -er --arg jar "$jar" '.assets[] | select(.name == $jar) | .digest // "" | capture("^sha256:(?<sum>[0-9a-f]{64})$").sum') || {
+            echo "::error::Couldn't find $jar and its checksum in BlueMap's GitHub releases."
+            exit 1
+          }
+          mkdir -p "$WORK/tools" "$WORK/bluemap"
+          fetch() { # url, file, sha256
+            if ! echo "$3  $2" | sha256sum --check --status 2>/dev/null; then
+              curl -fsSL --retry 3 -o "$2" "$1"
+              echo "$3  $2" | sha256sum --check --strict
+            fi
+          }
+          cd "$WORK/tools"
+          fetch "https://github.com/BlueMap-Minecraft/BlueMap/releases/download/v$BLUEMAP_VERSION/$jar" \
+            bluemap-cli.jar "$bluemap_sha256"
+          fetch "https://repo1.maven.org/maven2/org/mariadb/jdbc/mariadb-java-client/$MARIADB_DRIVER_VERSION/mariadb-java-client-$MARIADB_DRIVER_VERSION.jar" \
+            mariadb-java-client.jar "$MARIADB_DRIVER_SHA256"
+          cp mariadb-java-client.jar "$WORK/bluemap/mariadb-java-client.jar"
 
       - name: Write the BlueMap config
         env:

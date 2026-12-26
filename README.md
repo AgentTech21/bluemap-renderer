@@ -37,12 +37,23 @@ This repository moves that drawing off the server:
    - joins the private network (Tailscale) as a temporary, tagged machine;
    - restores the last world copy from the Actions cache, then pulls only the changed
      files from the server's read-only rsync service;
+   - downloads the same Minecraft and BlueMap versions as the server uses (see below);
    - runs the BlueMap CLI, which renders only the chunks that changed since its last
      render and writes the tiles into the server's database;
    - saves the world copy to the cache for the next run.
 
 The BlueMap mod on the server keeps serving the map and live player markers. Its own
 rendering is switched off with `bluemap stop`, so only one renderer writes tiles.
+
+### Versions
+
+There are no version numbers to update here. `home/server-versions.py` reads the Minecraft
+version from the world and the BlueMap version from the mod in the server's `mods` folder,
+and the world copy passes both to the workflow. After updating the server, the next daily
+render uses the new versions.
+
+BlueMap has to support the server's Minecraft version, so update the mod along with
+Minecraft. The BlueMap download is checked against the checksum GitHub publishes for it.
 
 ## Setup
 
@@ -113,6 +124,7 @@ renderers writing to the same map corrupt its tiles.
 | `.github/workflows/render.yml` | The daily render job |
 | `config/*.conf` | BlueMap settings for the runner (the map settings come from the server) |
 | `home/refresh-world.sh` | Makes the world copy from the latest backup |
+| `home/server-versions.py` | Reads the server's Minecraft and BlueMap versions |
 | `home/zero-seeds.py` | Zeroes the seed in the world copy |
 | `home/rsyncd.conf` | The read-only rsync service the job pulls the copy from |
 | `home/bluemap-world-rsyncd.service` | Runs that service as a systemd user service |

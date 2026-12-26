@@ -7,7 +7,8 @@
 #   world/dimensions/minecraft/*/region   block data (rewritten only where it changed)
 #   world/level.dat, world/data/minecraft/world_gen_settings.dat   with the seed zeroed
 #   maps/, packs/   the server's BlueMap map settings and resource packs
-#   copy-info.json  which backup it came from, and whether the copy is complete
+#   copy-info.json  which backup it came from, whether the copy is complete, and the Minecraft and
+#                   BlueMap versions to render it with
 # No player data, server settings or database passwords are in it.
 #
 # Run from the crontab of the user who owns the backups after the 05:00 backup:
@@ -67,15 +68,20 @@ quiet python3 "$HERE/zero-seeds.py" "$COPY_DIR/world/level.dat" \
 rsync --recursive --times --delete --include='*.conf' --exclude='*' "$SERVER_DIR/config/bluemap/maps/" "$COPY_DIR/maps/"
 rsync --recursive --times --delete "$SERVER_DIR/config/bluemap/packs/" "$COPY_DIR/packs/"
 
-python3 - "$COPY_DIR/copy-info.json" "$snapshot" "$snapshot_time" <<'PY'
+# The render job uses the same Minecraft and BlueMap versions as the server.
+versions=$(python3 "$HERE/server-versions.py" "$COPY_DIR/world/level.dat" "$SERVER_DIR/mods")
+log "versions: $versions"
+
+python3 - "$COPY_DIR/copy-info.json" "$snapshot" "$snapshot_time" "$versions" <<'PY'
 import json, sys
 from datetime import datetime, timezone
-path, snapshot, taken = sys.argv[1:]
+path, snapshot, taken, versions = sys.argv[1:]
 info = {
     'complete': True,
     'snapshot': snapshot,
     'snapshotTime': datetime.fromisoformat(taken).astimezone(timezone.utc).isoformat(),
     'refreshedAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+    'versions': json.loads(versions),
 }
 with open(path + '.tmp', 'w') as f:
     json.dump(info, f, indent=2)
